@@ -1,0 +1,63 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\src\lib_json\json_reader.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\src\lib_json\json_value.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\src\lib_json\json_writer.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\include\json\allocator.h">
+      <Filter>Public API</Filter>
+    </ClInclude>
+    <ClInclude Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\include\json\assertions.h">
+      <Filter>Public API</Filter>
+    </ClInclude>
+    <ClInclude Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\include\json\config.h">
+      <Filter>Public API</Filter>
+    </ClInclude>
+    <ClInclude Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\include\json\json_features.h">
+      <Filter>Public API</Filter>
+    </ClInclude>
+    <ClInclude Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\include\json\forwards.h">
+      <Filter>Public API</Filter>
+    </ClInclude>
+    <ClInclude Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\include\json\json.h">
+      <Filter>Public API</Filter>
+    </ClInclude>
+    <ClInclude Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\include\json\reader.h">
+      <Filter>Public API</Filter>
+    </ClInclude>
+    <ClInclude Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\include\json\value.h">
+      <Filter>Public API</Filter>
+    </ClInclude>
+    <ClInclude Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\include\json\writer.h">
+      <Filter>Public API</Filter>
+    </ClInclude>
+    <ClInclude Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\src\lib_json\json_tool.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\src\lib_json\json_valueiterator.inl">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\src\lib_json\CMakeLists.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="Header Files">
+      <UniqueIdentifier>{B4821D60-2AD3-3A34-B117-34820A9B130A}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Public API">
+      <UniqueIdentifier>{698CDE32-17CC-323E-811C-A5C6F821F2B6}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{D202A73C-906A-31F4-BC81-865EA71FA398}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

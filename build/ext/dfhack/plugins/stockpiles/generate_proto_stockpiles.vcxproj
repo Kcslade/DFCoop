@@ -1,0 +1,180 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <PreferredToolArchitecture>x64</PreferredToolArchitecture>
+  </PropertyGroup>
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="RelWithDebInfo|x64">
+      <Configuration>RelWithDebInfo</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{5FA91116-45CD-364C-BC8B-DBFDD35FA3A1}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+    <Platform>x64</Platform>
+    <ProjectName>generate_proto_stockpiles</ProjectName>
+    <VCProjectUpgraderObjectName>NoUpgrade</VCProjectUpgraderObjectName>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Utility</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'" Label="Configuration">
+    <ConfigurationType>Utility</ConfigurationType>
+    <CharacterSet>MultiByte</CharacterSet>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup>
+    <_ProjectFileVersion>10.0.20506.1</_ProjectFileVersion>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">$(Platform)\$(Configuration)\$(ProjectName)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Midl>
+      <AdditionalIncludeDirectories>D:\Redemption\dfcoop\ext\dfhack\library\include;D:\Redemption\dfcoop\ext\dfhack\library\proto;D:\Redemption\dfcoop\ext\dfhack\depends\protobuf;D:\Redemption\dfcoop\ext\dfhack\depends\lua\include;D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">
+    <Midl>
+      <AdditionalIncludeDirectories>D:\Redemption\dfcoop\ext\dfhack\library\include;D:\Redemption\dfcoop\ext\dfhack\library\proto;D:\Redemption\dfcoop\ext\dfhack\depends\protobuf;D:\Redemption\dfcoop\ext\dfhack\depends\lua\include;D:\Redemption\dfcoop\ext\dfhack\depends\jsoncpp-sub\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <CustomBuild Include="D:\Redemption\dfcoop\build\CMakeFiles\54f69ebaf99862e9ad9d20859e0dd259\stockpiles.pb.cc.rule">
+      <Message Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Generating plugin stockpiles protobufs</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">setlocal
+..\..\depends\protobuf\Release\protoc.exe -I=D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/ --cpp_out=D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/tmp/ D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/stockpiles.proto
+if %errorlevel% neq 0 goto :cmEnd
+C:\Strawberry\perl\bin\perl.exe D:/Redemption/dfcoop/ext/dfhack/depends/copy-if-different.pl D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/tmp/stockpiles.pb.cc D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/tmp/stockpiles.pb.h D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">D:\Redemption\dfcoop\build\ext\dfhack\depends\protobuf\Release\protoc.exe;D:\Redemption\dfcoop\ext\dfhack\plugins\stockpiles\proto\stockpiles.proto;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">D:\Redemption\dfcoop\ext\dfhack\plugins\stockpiles\proto\tmp\stockpiles.pb.cc;D:\Redemption\dfcoop\ext\dfhack\plugins\stockpiles\proto\tmp\stockpiles.pb.h</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</LinkObjects>
+      <Message Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">Generating plugin stockpiles protobufs</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">setlocal
+..\..\depends\protobuf\RelWithDebInfo\protoc.exe -I=D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/ --cpp_out=D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/tmp/ D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/stockpiles.proto
+if %errorlevel% neq 0 goto :cmEnd
+C:\Strawberry\perl\bin\perl.exe D:/Redemption/dfcoop/ext/dfhack/depends/copy-if-different.pl D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/tmp/stockpiles.pb.cc D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/tmp/stockpiles.pb.h D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/proto/
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">D:\Redemption\dfcoop\build\ext\dfhack\depends\protobuf\RelWithDebInfo\protoc.exe;D:\Redemption\dfcoop\ext\dfhack\plugins\stockpiles\proto\stockpiles.proto;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">D:\Redemption\dfcoop\ext\dfhack\plugins\stockpiles\proto\tmp\stockpiles.pb.cc;D:\Redemption\dfcoop\ext\dfhack\plugins\stockpiles\proto\tmp\stockpiles.pb.h</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">false</LinkObjects>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="D:\Redemption\dfcoop\build\CMakeFiles\0f772c4dc22501fffdd8a851b95e12fe\generate_proto_stockpiles.rule">
+      <Message Condition="'$(Configuration)|$(Platform)'=='Release|x64'"></Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">setlocal
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">D:\Redemption\dfcoop\ext\dfhack\plugins\stockpiles\proto\tmp\stockpiles.pb.cc;D:\Redemption\dfcoop\ext\dfhack\plugins\stockpiles\proto\tmp\stockpiles.pb.h;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">D:\Redemption\dfcoop\build\ext\dfhack\plugins\stockpiles\CMakeFiles\generate_proto_stockpiles</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</LinkObjects>
+      <VerifyInputsAndOutputsExist Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</VerifyInputsAndOutputsExist>
+      <Message Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'"></Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">setlocal
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">D:\Redemption\dfcoop\ext\dfhack\plugins\stockpiles\proto\tmp\stockpiles.pb.cc;D:\Redemption\dfcoop\ext\dfhack\plugins\stockpiles\proto\tmp\stockpiles.pb.h;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">D:\Redemption\dfcoop\build\ext\dfhack\plugins\stockpiles\CMakeFiles\generate_proto_stockpiles</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">false</LinkObjects>
+      <VerifyInputsAndOutputsExist Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">false</VerifyInputsAndOutputsExist>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <CustomBuild Include="D:\Redemption\dfcoop\ext\dfhack\plugins\stockpiles\CMakeLists.txt">
+      <UseUtf8Encoding>Always</UseUtf8Encoding>
+      <Message Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Building Custom Rule D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SD:/Redemption/dfcoop -BD:/Redemption/dfcoop/build --check-stamp-file D:/Redemption/dfcoop/build/ext/dfhack/plugins/stockpiles/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">D:\Redemption\dfcoop\build\ext\dfhack\plugins\stockpiles\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='Release|x64'">false</LinkObjects>
+      <Message Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">Building Custom Rule D:/Redemption/dfcoop/ext/dfhack/plugins/stockpiles/CMakeLists.txt</Message>
+      <Command Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SD:/Redemption/dfcoop -BD:/Redemption/dfcoop/build --check-stamp-file D:/Redemption/dfcoop/build/ext/dfhack/plugins/stockpiles/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal &amp; call :cmErrorLevel %errorlevel% &amp; goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd</Command>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">D:\Redemption\dfcoop\build\ext\dfhack\plugins\stockpiles\CMakeFiles\generate.stamp</Outputs>
+      <LinkObjects Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|x64'">false</LinkObjects>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="D:\Redemption\dfcoop\build\ext\dfhack\plugins\stockpiles\CMakeFiles\generate_proto_stockpiles">
+    </None>
+  </ItemGroup>
+  <ItemGroup />
+  <ItemGroup>
+    <ProjectReference Include="D:\Redemption\dfcoop\build\ZERO_CHECK.vcxproj">
+      <Project>{97513121-28B7-339D-B09B-99F8D27E0D8D}</Project>
+      <Name>ZERO_CHECK</Name>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </ProjectReference>
+    <ProjectReference Include="D:\Redemption\dfcoop\build\ext\dfhack\depends\protobuf\protoc-bin.vcxproj">
+      <Project>{5679249F-B843-30A8-B95B-5534452C9A1F}</Project>
+      <Name>protoc-bin</Name>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

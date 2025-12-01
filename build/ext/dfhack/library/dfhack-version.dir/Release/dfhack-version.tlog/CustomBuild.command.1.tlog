@@ -1,0 +1,20 @@
+^D:\REDEMPTION\DFCOOP\BUILD\CMAKEFILES\8751EA8C604B9F429EB0EB61082826FC\GIT-DESCRIBE.H.RULE
+setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -D dfhack_SOURCE_DIR:STRING=D:/Redemption/dfcoop/ext/dfhack -D "GIT_EXECUTABLE:STRING=C:/Program Files/Git/cmd/git.exe" -P D:/Redemption/dfcoop/ext/dfhack/library/git-describe.cmake
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd
+^D:\REDEMPTION\DFCOOP\EXT\DFHACK\LIBRARY\CMAKELISTS.TXT
+setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SD:/Redemption/dfcoop -BD:/Redemption/dfcoop/build --check-stamp-file D:/Redemption/dfcoop/build/ext/dfhack/library/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

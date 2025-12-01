@@ -1,0 +1,28 @@
+^D:\REDEMPTION\DFCOOP\EXT\DFHACK\LIBRARY\XML\CODEGEN.PL
+setlocal
+C:\Strawberry\perl\bin\perl.exe D:/Redemption/dfcoop/ext/dfhack/library/xml/codegen.pl D:/Redemption/dfcoop/ext/dfhack/library/xml D:/Redemption/dfcoop/ext/dfhack/library/include/df
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd
+^D:\REDEMPTION\DFCOOP\BUILD\CMAKEFILES\D2A9CCF7D808ADCEA06FCD8AB4495C8D\GENERATE_HEADERS.RULE
+setlocal
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd
+^D:\REDEMPTION\DFCOOP\EXT\DFHACK\LIBRARY\CMAKELISTS.TXT
+setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SD:/Redemption/dfcoop -BD:/Redemption/dfcoop/build --check-stamp-file D:/Redemption/dfcoop/build/ext/dfhack/library/CMakeFiles/generate.stamp
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd

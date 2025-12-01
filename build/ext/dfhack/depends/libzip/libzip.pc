@@ -1,0 +1,14 @@
+prefix=C:/Program Files/dfcoop
+exec_prefix=${prefix}
+bindir=${prefix}/bin
+libdir=${prefix}/bin
+includedir=${prefix}/bin
+
+zipcmp=${bindir}/zipcmp
+
+Name: libzip
+Description: library for handling zip archives
+Version: 1.11.2
+Libs:  -L${libdir} -lzip
+Libs.private:  -ladvapi32 -lzlib
+Cflags: -I${includedir}
