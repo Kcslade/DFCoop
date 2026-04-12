@@ -1,0 +1,3 @@
+[submodule "ext/dfhack"]
+	path = ext/dfhack
+	url = https://github.com/DFHack/dfhack.git

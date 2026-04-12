@@ -12,10 +12,10 @@
 
 using namespace DFHack;
 
-Json::Value encode_new_events(int& last_event_id) {
+// Encode only new announcements (global, not spatial)
+Json::Value encode_new_announcements(int& last_event_id) {
     Json::Value events = Json::arrayValue;
     
-    // 1. Announcements
     auto& reports = df::global::world->status.reports;
     for (size_t i = 0; i < reports.size(); ++i) {
         df::report* r = reports[i];
@@ -31,11 +31,22 @@ Json::Value encode_new_events(int& last_event_id) {
             last_event_id = r->id;
         }
     }
+    
+    return events;
+}
 
-    // 2. Units (Snapshot of active units)
+// Per-player viewport-filtered entity encoding
+Json::Value encode_viewport_entities(int view_x, int view_y, int view_z, int width, int height) {
+    Json::Value events = Json::arrayValue;
+
+    // Units visible in viewport (same Z ±1 for ramps)
     Json::Value unit_list = Json::arrayValue;
     for (auto* unit : df::global::world->units.active) {
         if (!unit) continue;
+        if (unit->pos.z < view_z - 1 || unit->pos.z > view_z + 1) continue;
+        if (unit->pos.x < view_x || unit->pos.x >= view_x + width) continue;
+        if (unit->pos.y < view_y || unit->pos.y >= view_y + height) continue;
+        
         Json::Value u;
         u["id"] = unit->id;
         u["x"] = unit->pos.x;
@@ -53,18 +64,16 @@ Json::Value encode_new_events(int& last_event_id) {
         events.append(evt);
     }
 
-    // 3. Items (Snapshot of items in play)
-    // We limit this to avoid sending thousands of items every frame.
-    // Ideally, we should only send items that have changed or are in view.
-    // For now, we send a subset or rely on the client to request updates?
-    // Let's send items that are "on the ground" (IN_PLAY).
+    // Items on ground in viewport
     Json::Value item_list = Json::arrayValue;
     auto& items = df::global::world->items.other[df::enums::items_other_id::IN_PLAY];
     int count = 0;
     for (auto* item : items) {
         if (!item) continue;
-        // Simple throttle: only first 500 items? Or maybe we should implement spatial partitioning later.
-        if (count++ > 500) break; 
+        if (item->pos.z != view_z) continue;
+        if (item->pos.x < view_x || item->pos.x >= view_x + width) continue;
+        if (item->pos.y < view_y || item->pos.y >= view_y + height) continue;
+        if (count++ > 200) break; // Per-viewport cap (much smaller than global 500)
         
         Json::Value i;
         i["id"] = item->id;

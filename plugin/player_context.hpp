@@ -7,17 +7,20 @@
 struct PlayerContext {
     int id;   // websocket client id
 
-    // Viewport state
+    // Viewport state (per-player independent viewport)
     int view_x, view_y, view_z;
     int cursor_x, cursor_y, cursor_z;
+    bool viewport_initialized = false;  // Set true on first frame sync from DF
 
     // UI state
-    std::string active_menu;
-    int menu_cursor;
-    std::vector<std::string> menu_options;
+    // (Menus are rendered via DF tile data; no structured menu state needed)
 
     // Interaction mode
     enum Mode { NORMAL, DESIGNATE_RECT, BUILD, LOOK } mode;
+
+    // Multiplayer role state (Phase 3/4)
+    bool is_host = false;               // First connected player
+    std::string player_name = "Player"; // Display name
 
     // Pause state
     bool wants_pause = false;
@@ -28,26 +31,14 @@ struct PlayerContext {
 
     // Cache for diffing
     std::vector<int> last_tiles;
-    struct TileCache {
-        int type;
-        int variant;
-        int fg;
-        int bg;
-        bool operator!=(const TileCache& other) const {
-            return type != other.type || variant != other.variant || fg != other.fg || bg != other.bg;
-        }
-    };
-    std::vector<TileCache> tile_cache; // Flattened 80x25 array
 
     PlayerContext() : 
         id(-1), 
         view_x(0), view_y(0), view_z(0), 
         cursor_x(-1), cursor_y(-1), cursor_z(-1),
-        menu_cursor(0), 
         mode(NORMAL), 
         viewport_dirty(true), ui_dirty(true) 
     {
-        tile_cache.resize(80 * 25, {-1, -1, -1, -1});
     }
 };
 

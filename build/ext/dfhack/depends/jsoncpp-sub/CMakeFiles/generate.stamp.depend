@@ -1,9 +1,0 @@
-# CMake generation dependency list for this directory.
-C:/Program Files/CMake/share/cmake-4.2/Modules/CheckFunctionExists.cmake
-C:/Program Files/CMake/share/cmake-4.2/Modules/GNUInstallDirs.cmake
-D:/Redemption/dfcoop/ext/dfhack/depends/jsoncpp-sub/CMakeLists.txt
-D:/Redemption/dfcoop/ext/dfhack/depends/jsoncpp-sub/cmake/JoinPaths.cmake
-D:/Redemption/dfcoop/ext/dfhack/depends/jsoncpp-sub/include/PreventInBuildInstalls.cmake
-D:/Redemption/dfcoop/ext/dfhack/depends/jsoncpp-sub/include/PreventInSourceBuilds.cmake
-D:/Redemption/dfcoop/ext/dfhack/depends/jsoncpp-sub/pkg-config/jsoncpp.pc.in
-D:/Redemption/dfcoop/ext/dfhack/depends/jsoncpp-sub/version.in

@@ -155,6 +155,8 @@ std::string base64_encode(unsigned char const* bytes_to_encode, unsigned int in_
 
 class WSServer::Impl {
 public:
+    static constexpr int MAX_CLIENTS = 16; // Connection limit
+
     Impl(WSServer* parent) : parent(parent), running(false), next_client_id(1) {
 #ifdef _WIN32
         WSADATA wsaData;
@@ -185,33 +187,20 @@ public:
             server_thread.join();
         }
         
-        // Close all client sockets to unblock recv
+        // Close all client sockets to unblock recv in detached threads
         {
             std::lock_guard<std::mutex> lock(clients_mutex);
             for (auto& pair : clients) {
                 closesocket(pair.second.socket);
             }
-        }
-
-        // Join all client threads
-        // Note: We iterate a copy of the map keys or handle it carefully
-        // But since we closed sockets, threads should exit.
-        // We need to wait for them.
-        // However, handle_client removes itself from the map? No, it doesn't yet.
-        // Let's just join them.
-        std::vector<std::thread> threads_to_join;
-        {
-            std::lock_guard<std::mutex> lock(clients_mutex);
-            for (auto& pair : clients) {
-                if (pair.second.thread.joinable()) {
-                    threads_to_join.push_back(std::move(pair.second.thread));
-                }
-            }
             clients.clear();
         }
-        
-        for (auto& t : threads_to_join) {
-            if (t.joinable()) t.join();
+
+        // Wait for detached threads to finish (they check running flag and closed sockets)
+        auto start_time = std::chrono::steady_clock::now();
+        while (active_client_threads > 0) {
+            if (std::chrono::steady_clock::now() - start_time > std::chrono::seconds(5)) break;
+            std::this_thread::yield();
         }
     }
 
@@ -240,10 +229,10 @@ private:
     std::thread server_thread;
     SOCKET listen_socket = INVALID_SOCKET;
     std::atomic<int> next_client_id;
+    std::atomic<int> active_client_threads{0};
 
     struct Client {
         SOCKET socket;
-        std::thread thread;
     };
     std::map<ClientID, Client> clients;
     std::mutex clients_mutex;
@@ -251,6 +240,10 @@ private:
     void run(int port) {
         listen_socket = socket(AF_INET, SOCK_STREAM, 0);
         if (listen_socket == INVALID_SOCKET) return;
+
+        // Allow port reuse on restart
+        int opt = 1;
+        setsockopt(listen_socket, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
 
         sockaddr_in server_addr;
         server_addr.sin_family = AF_INET;
@@ -275,16 +268,52 @@ private:
             }
 
             ClientID id = next_client_id++;
-            std::lock_guard<std::mutex> lock(clients_mutex);
-            clients[id] = { client_socket, std::thread(&Impl::handle_client, this, id, client_socket) };
+            
+            // Connection limit check
+            {
+                std::lock_guard<std::mutex> lock(clients_mutex);
+                if ((int)clients.size() >= MAX_CLIENTS) {
+                    closesocket(client_socket);
+                    continue;
+                }
+                clients[id] = { client_socket };
+            }
+
+            // Set socket options for robustness
+            {
+#ifdef _WIN32
+                // Send timeout: 5 seconds (prevents blocking on slow clients)
+                DWORD send_timeout = 5000;
+                setsockopt(client_socket, SOL_SOCKET, SO_SNDTIMEO, (const char*)&send_timeout, sizeof(send_timeout));
+                // Receive timeout: 60 seconds (detect dead connections)
+                DWORD recv_timeout = 60000;
+                setsockopt(client_socket, SOL_SOCKET, SO_RCVTIMEO, (const char*)&recv_timeout, sizeof(recv_timeout));
+#else
+                struct timeval send_tv = {5, 0};
+                setsockopt(client_socket, SOL_SOCKET, SO_SNDTIMEO, &send_tv, sizeof(send_tv));
+                struct timeval recv_tv = {60, 0};
+                setsockopt(client_socket, SOL_SOCKET, SO_RCVTIMEO, &recv_tv, sizeof(recv_tv));
+#endif
+                // TCP keepalive to detect dead connections behind NAT/port-forward
+                int keepalive = 1;
+                setsockopt(client_socket, SOL_SOCKET, SO_KEEPALIVE, (const char*)&keepalive, sizeof(keepalive));
+            }
+
+            // Detached thread — lifecycle managed via running flag and socket closure
+            std::thread(&Impl::handle_client, this, id, client_socket).detach();
         }
     }
 
-    void handle_client(ClientID id, SOCKET socket) {
-        if (!handshake(socket)) {
-            closesocket(socket);
-            std::lock_guard<std::mutex> lock(clients_mutex);
-            clients.erase(id);
+    void handle_client(ClientID id, SOCKET sock) {
+        active_client_threads++;
+
+        if (!handshake(sock)) {
+            closesocket(sock);
+            {
+                std::lock_guard<std::mutex> lock(clients_mutex);
+                clients.erase(id);
+            }
+            active_client_threads--;
             return;
         }
 
@@ -292,27 +321,22 @@ private:
 
         while (running) {
             std::string msg;
-            if (!recv_frame(socket, msg)) break;
+            if (!recv_frame(sock, msg)) break;
+            if (!running) break;
             parent->enqueue_event({WSServer::Event::MESSAGE, id, msg});
         }
 
-        parent->enqueue_event({WSServer::Event::DISCONNECT, id, ""});
+        if (running) {
+            parent->enqueue_event({WSServer::Event::DISCONNECT, id, ""});
+        }
         
-        closesocket(socket);
+        closesocket(sock);
         
-        // Mark for cleanup? Or just let stop() handle it?
-        // Ideally we remove from map, but we can't join ourselves.
-        // We will leave the thread object in the map, but mark it as done?
-        // For this simple implementation, we rely on stop() to join everything at shutdown.
-        // But for long running server, we need to clean up.
-        // Let's add a cleanup queue or similar.
-        // For now, we will just leave it to avoid complexity in this fix pass, 
-        // but we MUST ensure stop() joins it.
-        // Actually, we can detach if we don't care about joining, but that's bad practice.
-        // Let's use a "zombie" list in Impl that the main thread cleans up occasionally?
-        // Or just let it be for now as per instructions to fix "Crashes on disconnect" and "Thread race".
-        // The crash on disconnect was due to missing cleanup in coopserver.cpp maps.
-        // The thread leak is a resource issue.
+        {
+            std::lock_guard<std::mutex> lock(clients_mutex);
+            clients.erase(id);
+        }
+        active_client_threads--;
     }
 
     bool handshake(SOCKET socket) {
@@ -322,6 +346,12 @@ private:
         buffer[bytes] = 0;
 
         std::string request(buffer);
+        
+        // Validate this is a WebSocket upgrade request (basic HTTP request smuggling protection)
+        if (request.find("GET ") != 0 || request.find("Upgrade: websocket") == std::string::npos) {
+            return false;
+        }
+
         std::string key_header = "Sec-WebSocket-Key: ";
         size_t pos = request.find(key_header);
         if (pos == std::string::npos) return false;
@@ -360,7 +390,55 @@ private:
         bool masked = (header[1] & 0x80) != 0;
         uint64_t payload_len = header[1] & 0x7F;
 
-        if (opcode == 8) return false; // Close frame
+        if (opcode == 8) { // Close frame — send close frame back
+            unsigned char close_frame[2] = {0x88, 0x00};
+            ::send(socket, (const char*)close_frame, 2, 0);
+            return false;
+        }
+
+        // Ping frame — respond with pong
+        if (opcode == 9) {
+            // Read and echo payload as pong
+            uint64_t ping_len = payload_len;
+            if (ping_len == 126) {
+                unsigned char lb[2];
+                if (recv(socket, (char*)lb, 2, 0) <= 0) return false;
+                ping_len = (lb[0] << 8) | lb[1];
+            }
+            unsigned char pmask[4] = {0};
+            if (masked) { if (recv(socket, (char*)pmask, 4, 0) <= 0) return false; }
+            std::vector<char> ping_data(ping_len);
+            if (ping_len > 0) {
+                size_t tr = 0;
+                while (tr < ping_len) {
+                    int r = recv(socket, ping_data.data() + tr, (int)(ping_len - tr), 0);
+                    if (r <= 0) return false;
+                    tr += r;
+                }
+                if (masked) { for (size_t i = 0; i < ping_len; i++) ping_data[i] ^= pmask[i % 4]; }
+            }
+            // Send pong (opcode 0x0A)
+            unsigned char pong_header[2] = {0x8A, (unsigned char)(ping_len & 0x7F)};
+            ::send(socket, (const char*)pong_header, 2, 0);
+            if (ping_len > 0) ::send(socket, ping_data.data(), (int)ping_len, 0);
+            out_msg.clear();
+            return true; // Continue receiving
+        }
+
+        // Pong frame — ignore (response to our ping, if any)
+        if (opcode == 0x0A) {
+            // Consume payload and continue
+            if (masked) {
+                unsigned char dummy_mask[4];
+                recv(socket, (char*)dummy_mask, 4, 0);
+            }
+            if (payload_len > 0 && payload_len < 126) {
+                std::vector<char> discard(payload_len);
+                recv(socket, discard.data(), (int)payload_len, 0);
+            }
+            out_msg.clear();
+            return true;
+        }
 
         if (payload_len == 126) {
             unsigned char len_bytes[2];
@@ -372,6 +450,9 @@ private:
             // Ignoring high 32 bits for simplicity
             payload_len = (uint64_t(len_bytes[4]) << 24) | (uint64_t(len_bytes[5]) << 16) | (uint64_t(len_bytes[6]) << 8) | len_bytes[7];
         }
+
+        // Security: reject messages larger than 1MB to prevent memory exhaustion
+        if (payload_len > 1048576) return false;
 
         unsigned char mask[4];
         if (masked) {

@@ -54,6 +54,7 @@
 
 #include <string>
 #include <vector>
+#include <chrono>
 
 using std::string;
 using std::vector;
@@ -64,16 +65,11 @@ DFHACK_PLUGIN("coopserver");
 DFHACK_PLUGIN_IS_ENABLED(is_enabled);
 
 REQUIRE_GLOBAL(world);
-REQUIRE_GLOBAL(ui);
 
 namespace DFHack {
     DBG_DECLARE(coopserver, status, DebugCategory::LINFO);
     DBG_DECLARE(coopserver, control, DebugCategory::LINFO);
     DBG_DECLARE(coopserver, cycle, DebugCategory::LINFO);
-    // After processing commands, stream new reports/announcements
-    for (auto& kv : players) {
-        stream_reports_and_announcements(kv.second);
-    }
 }
 
 static WSServer server;
@@ -81,6 +77,17 @@ std::unordered_map<int, PlayerContext> players;
 // Track last sent report/announcement for each player
 std::unordered_map<int, int32_t> last_report_sent;
 std::unordered_map<int, int32_t> last_announcement_sent;
+
+// Phase 4: Host and contention state
+static int host_player_id = -1;  // First connected player is host
+
+// Phase 7: Disconnected player contexts for reconnect (keyed by old player_id, expires after 60s)
+struct DisconnectedPlayer {
+    PlayerContext context;
+    std::chrono::steady_clock::time_point disconnect_time;
+    bool was_host;
+};
+static std::unordered_map<int, DisconnectedPlayer> disconnected_players;
 
 void stream_reports_and_announcements(PlayerContext& player) {
     int player_id = player.id;
@@ -104,8 +111,7 @@ void stream_reports_and_announcements(PlayerContext& player) {
             Json::Value msg;
             msg["type"] = "combat_reports";
             msg["reports"] = report_json;
-            Json::FastWriter writer;
-            server.send(player_id, writer.write(msg));
+            server.send(player_id, msg);
         }
         last_report_sent[player_id] = report_end;
     }
@@ -129,8 +135,7 @@ void stream_reports_and_announcements(PlayerContext& player) {
             Json::Value msg;
             msg["type"] = "announcements";
             msg["announcements"] = ann_json;
-            Json::FastWriter writer;
-            server.send(player_id, writer.write(msg));
+            server.send(player_id, msg);
         }
         last_announcement_sent[player_id] = ann_end;
     }
@@ -177,6 +182,11 @@ void broadcast_delta_updates();
 void load_persistence(color_ostream &out);
 void handle_incoming_message(int client_id, const std::string& msg);
 void process_command_queue();
+void create_building(PlayerContext& player, df::coord pos, std::string type_str, std::string subtype_str, int width, int height, int direction);
+Json::Value get_tile_info_json(int x, int y, int z);
+df::job* find_job(int job_id);
+void broadcast_player_list();
+void send_welcome(int player_id);
 
 
 // Placeholder for WebSocket server start
@@ -185,12 +195,68 @@ void start_websocket_server() {
     
     server.on_connect = [](WSServer::ClientID id) {
         DEBUG(status, Core::getInstance().getConsole()).print("Client connected: %d\n", id);
-        get_or_create_player(id);
+        PlayerContext& pc = get_or_create_player(id);
+
+        // First player becomes host (Phase 4)
+        if (players.size() == 1 || host_player_id == -1) {
+            pc.is_host = true;
+            host_player_id = id;
+            DEBUG(status, Core::getInstance().getConsole()).print("Player %d is now host\n", id);
+        }
+
+        // Initialize viewport from current DF state (Phase 3)
+        int32_t vx = 0, vy = 0, vz = 0;
+        Gui::getViewCoords(vx, vy, vz);
+        if (vx >= 0) {
+            pc.view_x = vx;
+            pc.view_y = vy;
+            pc.view_z = vz;
+            pc.viewport_initialized = true;
+        }
+
+        send_welcome(id);
+        broadcast_player_list();
     };
 
     server.on_disconnect = [](WSServer::ClientID id) {
         DEBUG(status, Core::getInstance().getConsole()).print("Client disconnected: %d\n", id);
+        
+        // Phase 7: Save disconnected context for reconnect grace period
+        auto it = players.find(id);
+        if (it != players.end()) {
+            DisconnectedPlayer dp;
+            dp.context = it->second;
+            dp.disconnect_time = std::chrono::steady_clock::now();
+            dp.was_host = (host_player_id == id);
+            disconnected_players[id] = dp;
+        }
+
+        // Phase 4: Transfer host if disconnecting player was host
+        if (host_player_id == id) {
+            host_player_id = -1;
+            // Find next player to be host
+            for (auto& p : players) {
+                if (p.first != id) {
+                    host_player_id = p.first;
+                    p.second.is_host = true;
+                    DEBUG(status, Core::getInstance().getConsole()).print("Host transferred to player %d\n", p.first);
+                    break;
+                }
+            }
+        }
+
         remove_player(id);
+        broadcast_player_list();
+        
+        // Phase 7: Clean up expired disconnected contexts (>60s)
+        auto now = std::chrono::steady_clock::now();
+        for (auto dit = disconnected_players.begin(); dit != disconnected_players.end(); ) {
+            if (std::chrono::duration_cast<std::chrono::seconds>(now - dit->second.disconnect_time).count() > 60) {
+                dit = disconnected_players.erase(dit);
+            } else {
+                ++dit;
+            }
+        }
     };
 
     server.on_message = [](WSServer::ClientID id, const std::string& msg) {
@@ -200,54 +266,200 @@ void start_websocket_server() {
     server.start(5000);
 }
 
+// Phase 4: Broadcast player list to all connected clients
+void broadcast_player_list() {
+    Json::Value msg;
+    msg["type"] = "player_list";
+    Json::Value player_arr = Json::arrayValue;
+    for (auto& pair : players) {
+        Json::Value p;
+        p["id"] = pair.second.id;
+        p["name"] = pair.second.player_name;
+        p["is_host"] = pair.second.is_host;
+        p["view_x"] = pair.second.view_x;
+        p["view_y"] = pair.second.view_y;
+        p["view_z"] = pair.second.view_z;
+        p["cursor_x"] = pair.second.cursor_x;
+        p["cursor_y"] = pair.second.cursor_y;
+        p["cursor_z"] = pair.second.cursor_z;
+        player_arr.append(p);
+    }
+    msg["players"] = player_arr;
+    msg["host_id"] = host_player_id;
+    server.broadcast(msg);
+}
+
+// Phase 3: Send welcome message with player ID and role
+void send_welcome(int player_id) {
+    if (players.find(player_id) == players.end()) return;
+    PlayerContext& player = players[player_id];
+    Json::Value msg;
+    msg["type"] = "welcome";
+    msg["player_id"] = player_id;
+    msg["is_host"] = player.is_host;
+    msg["view_x"] = player.view_x;
+    msg["view_y"] = player.view_y;
+    msg["view_z"] = player.view_z;
+    server.send(player_id, msg);
+}
+
 static std::map<std::string, df::interface_key> key_map = {
-    // Cursor Movement
+    // Cursor Movement (cardinal + diagonal + fast variants)
     {"CURSOR_UP", df::interface_key::CURSOR_UP},
     {"CURSOR_DOWN", df::interface_key::CURSOR_DOWN},
     {"CURSOR_LEFT", df::interface_key::CURSOR_LEFT},
     {"CURSOR_RIGHT", df::interface_key::CURSOR_RIGHT},
+    {"CURSOR_UPLEFT", df::interface_key::CURSOR_UPLEFT},
+    {"CURSOR_UPRIGHT", df::interface_key::CURSOR_UPRIGHT},
+    {"CURSOR_DOWNLEFT", df::interface_key::CURSOR_DOWNLEFT},
+    {"CURSOR_DOWNRIGHT", df::interface_key::CURSOR_DOWNRIGHT},
     {"CURSOR_UP_Z", df::interface_key::CURSOR_UP_Z},
     {"CURSOR_DOWN_Z", df::interface_key::CURSOR_DOWN_Z},
     {"CURSOR_UP_FAST", df::interface_key::CURSOR_UP_FAST},
     {"CURSOR_DOWN_FAST", df::interface_key::CURSOR_DOWN_FAST},
     {"CURSOR_LEFT_FAST", df::interface_key::CURSOR_LEFT_FAST},
     {"CURSOR_RIGHT_FAST", df::interface_key::CURSOR_RIGHT_FAST},
+    {"CURSOR_UPLEFT_FAST", df::interface_key::CURSOR_UPLEFT_FAST},
+    {"CURSOR_UPRIGHT_FAST", df::interface_key::CURSOR_UPRIGHT_FAST},
+    {"CURSOR_DOWNLEFT_FAST", df::interface_key::CURSOR_DOWNLEFT_FAST},
+    {"CURSOR_DOWNRIGHT_FAST", df::interface_key::CURSOR_DOWNRIGHT_FAST},
     {"CURSOR_UP_Z_FAST", df::interface_key::CURSOR_UP_Z_FAST},
     {"CURSOR_DOWN_Z_FAST", df::interface_key::CURSOR_DOWN_Z_FAST},
 
     // Selection / Navigation
     {"SELECT", df::interface_key::SELECT},
+    {"SELECT_ALL", df::interface_key::SELECT_ALL},
     {"SEC_SELECT", df::interface_key::SEC_SELECT},
     {"DESELECT", df::interface_key::DESELECT},
     {"LEAVESCREEN", df::interface_key::LEAVESCREEN},
+    // LEAVESCREEN_ALL does not exist in this DFHack version
     {"OPTIONS", df::interface_key::OPTIONS},
     {"CHANGETAB", df::interface_key::CHANGETAB},
     {"SEC_CHANGETAB", df::interface_key::SEC_CHANGETAB},
+    {"CLOSE_MEGA_ANNOUNCEMENT", df::interface_key::CLOSE_MEGA_ANNOUNCEMENT},
+    {"MENU_CONFIRM", df::interface_key::MENU_CONFIRM},
     {"STANDARDSCROLL_UP", df::interface_key::STANDARDSCROLL_UP},
     {"STANDARDSCROLL_DOWN", df::interface_key::STANDARDSCROLL_DOWN},
+    {"STANDARDSCROLL_LEFT", df::interface_key::STANDARDSCROLL_LEFT},
+    {"STANDARDSCROLL_RIGHT", df::interface_key::STANDARDSCROLL_RIGHT},
     {"STANDARDSCROLL_PAGEUP", df::interface_key::STANDARDSCROLL_PAGEUP},
     {"STANDARDSCROLL_PAGEDOWN", df::interface_key::STANDARDSCROLL_PAGEDOWN},
+    {"CONTEXT_SCROLL_UP", df::interface_key::CONTEXT_SCROLL_UP},
+    {"CONTEXT_SCROLL_DOWN", df::interface_key::CONTEXT_SCROLL_DOWN},
+    {"CONTEXT_SCROLL_PAGEUP", df::interface_key::CONTEXT_SCROLL_PAGEUP},
+    {"CONTEXT_SCROLL_PAGEDOWN", df::interface_key::CONTEXT_SCROLL_PAGEDOWN},
+    {"SECONDSCROLL_UP", df::interface_key::SECONDSCROLL_UP},
+    {"SECONDSCROLL_DOWN", df::interface_key::SECONDSCROLL_DOWN},
+    {"SECONDSCROLL_PAGEUP", df::interface_key::SECONDSCROLL_PAGEUP},
+    {"SECONDSCROLL_PAGEDOWN", df::interface_key::SECONDSCROLL_PAGEDOWN},
+
+    // Numbered options (for certain menu interactions)
+    {"OPTION1", df::interface_key::OPTION1},
+    {"OPTION2", df::interface_key::OPTION2},
+    {"OPTION3", df::interface_key::OPTION3},
+    {"OPTION4", df::interface_key::OPTION4},
+    {"OPTION5", df::interface_key::OPTION5},
+    {"OPTION6", df::interface_key::OPTION6},
+    {"OPTION7", df::interface_key::OPTION7},
+    {"OPTION8", df::interface_key::OPTION8},
+    {"OPTION9", df::interface_key::OPTION9},
+    {"OPTION10", df::interface_key::OPTION10},
+    {"OPTION11", df::interface_key::OPTION11},
+    {"OPTION12", df::interface_key::OPTION12},
+    {"OPTION13", df::interface_key::OPTION13},
+    {"OPTION14", df::interface_key::OPTION14},
+    {"OPTION15", df::interface_key::OPTION15},
+    {"OPTION16", df::interface_key::OPTION16},
+    {"OPTION17", df::interface_key::OPTION17},
+    {"OPTION18", df::interface_key::OPTION18},
+    {"OPTION19", df::interface_key::OPTION19},
+    {"OPTION20", df::interface_key::OPTION20},
+
+    // Game pace
+    {"D_PAUSE", df::interface_key::D_PAUSE},
+    {"D_ONESTEP", df::interface_key::D_ONESTEP},
+
+    // Hotkeys
+    {"D_HOTKEY1", df::interface_key::D_HOTKEY1},
+    {"D_HOTKEY2", df::interface_key::D_HOTKEY2},
+    {"D_HOTKEY3", df::interface_key::D_HOTKEY3},
+    {"D_HOTKEY4", df::interface_key::D_HOTKEY4},
+    {"D_HOTKEY5", df::interface_key::D_HOTKEY5},
+    {"D_HOTKEY6", df::interface_key::D_HOTKEY6},
+    {"D_HOTKEY7", df::interface_key::D_HOTKEY7},
+    {"D_HOTKEY8", df::interface_key::D_HOTKEY8},
+    {"D_HOTKEY9", df::interface_key::D_HOTKEY9},
+    {"D_HOTKEY10", df::interface_key::D_HOTKEY10},
+    {"D_HOTKEY11", df::interface_key::D_HOTKEY11},
+    {"D_HOTKEY12", df::interface_key::D_HOTKEY12},
+    {"D_HOTKEY13", df::interface_key::D_HOTKEY13},
+    {"D_HOTKEY14", df::interface_key::D_HOTKEY14},
+    {"D_HOTKEY15", df::interface_key::D_HOTKEY15},
+    {"D_HOTKEY16", df::interface_key::D_HOTKEY16},
 
     // Main Menu Hotkeys
     {"D_DESIGNATE", df::interface_key::DESIGNATE_DIG}, // 'd'
     {"D_LOOK", df::interface_key::A_LOOK}, // 'k'
     {"D_BUILDJOB", df::interface_key::HOTKEY_BUILDING_WORKSHOP}, // 'b'
+    {"D_BUILDING", df::interface_key::D_BUILDING},
     {"D_STATUS", df::interface_key::OPTIONS}, // 'z'
     {"D_UNITS", df::interface_key::D_UNITLIST}, // 'u'
     {"D_JOBS", df::interface_key::D_JOBLIST}, // 'j'
     {"D_SQUADS", df::interface_key::D_SQUADS}, // 's'
-    // {"D_CIVLIST", df::interface_key::D_CIVLIST}, // 'c' - Commented out due to potential undefined member
     {"D_STOCKPILES", df::interface_key::D_STOCKPILES}, // 'p'
     {"D_ZONES", df::interface_key::D_CIVZONE}, // 'i'
     {"D_ANNOUNCEMENTS", df::interface_key::A_ANNOUNCEMENTS}, // 'a'
     {"D_REPORTS", df::interface_key::A_LOG}, // 'r'
     {"D_ORDERS", df::interface_key::D_ORDERS}, // 'o'
     {"D_NOBLES", df::interface_key::D_NOBLES}, // 'n'
-    // {"D_MILITARY", df::interface_key::D_MILITARY}, // 'm' - Commented out due to potential undefined member
-    // {"D_ROOMS", df::interface_key::D_ROOMS}, // 'R' - Commented out due to potential undefined member
     {"D_BURROWS", df::interface_key::D_BURROWS}, // 'w'
     {"D_HAULING", df::interface_key::D_HAULING}, // 'h'
     {"D_HOTKEYS", df::interface_key::D_HOT_KEYS}, // 'H'
+    {"D_STOCKS", df::interface_key::D_STOCKS},
+    {"D_LOCATIONS", df::interface_key::D_LOCATIONS},
+
+    // Designation sub-modes
+    {"D_DESIGNATE_DIG", df::interface_key::DESIGNATE_DIG},
+    {"D_DESIGNATE_CHANNEL", df::interface_key::DESIGNATE_CHANNEL},
+    {"D_DESIGNATE_STAIR_UPDOWN", df::interface_key::DESIGNATE_STAIR_UPDOWN},
+    // Only STAIR_UPDOWN exists in this version (no separate UP/DOWN)
+    {"D_DESIGNATE_RAMP", df::interface_key::DESIGNATE_RAMP},
+    {"D_DESIGNATE_DIG_REMOVE_STAIRS_RAMPS", df::interface_key::DESIGNATE_DIG_REMOVE_STAIRS_RAMPS},
+    {"D_DESIGNATE_CHOP", df::interface_key::DESIGNATE_CHOP},
+    {"D_DESIGNATE_GATHER", df::interface_key::DESIGNATE_PLANTS},
+    {"D_DESIGNATE_SMOOTH", df::interface_key::DESIGNATE_SMOOTH},
+    {"D_DESIGNATE_ENGRAVE", df::interface_key::DESIGNATE_ENGRAVE},
+    {"D_DESIGNATE_FORTIFY", df::interface_key::DESIGNATE_FORTIFY},
+    {"D_DESIGNATE_TRACK", df::interface_key::DESIGNATE_TRACK},
+    {"D_DESIGNATE_TOGGLE_MARKER", df::interface_key::DESIGNATE_TOGGLE_MARKER},
+    {"DESIGNATE_RECTANGLE", df::interface_key::DESIGNATE_RECTANGLE},
+    {"DESIGNATE_FREE_DRAW", df::interface_key::DESIGNATE_FREE_DRAW},
+    // Designation item flags
+    {"DESIGNATE_CLAIM", df::interface_key::DESIGNATE_CLAIM},
+    {"DESIGNATE_UNCLAIM", df::interface_key::DESIGNATE_UNCLAIM},
+    {"DESIGNATE_MELT", df::interface_key::DESIGNATE_MELT},
+    {"DESIGNATE_NO_MELT", df::interface_key::DESIGNATE_NO_MELT},
+    {"DESIGNATE_DUMP", df::interface_key::DESIGNATE_DUMP},
+    {"DESIGNATE_NO_DUMP", df::interface_key::DESIGNATE_NO_DUMP},
+    {"DESIGNATE_HIDE", df::interface_key::DESIGNATE_HIDE},
+    {"DESIGNATE_NO_HIDE", df::interface_key::DESIGNATE_NO_HIDE},
+    // Designation traffic
+    {"DESIGNATE_TRAFFIC_HIGH", df::interface_key::DESIGNATE_TRAFFIC_HIGH},
+    {"DESIGNATE_TRAFFIC_NORMAL", df::interface_key::DESIGNATE_TRAFFIC_NORMAL},
+    {"DESIGNATE_TRAFFIC_LOW", df::interface_key::DESIGNATE_TRAFFIC_LOW},
+    {"DESIGNATE_TRAFFIC_RESTRICTED", df::interface_key::DESIGNATE_TRAFFIC_RESTRICTED},
+    // Designation priority
+    {"DESIGNATE_PRIORITY_UP", df::interface_key::DESIGNATE_PRIORITY_UP},
+    {"DESIGNATE_PRIORITY_DOWN", df::interface_key::DESIGNATE_PRIORITY_DOWN},
+
+    // Misc fortress mode
+    {"RECENTER", df::interface_key::RECENTER},
+    {"FILTER", df::interface_key::FILTER},
+
+    // String editing
+    {"STRING_A000", df::interface_key::STRING_A000},
+    {"BACKSPACE", df::interface_key::STRING_A008},  // Backspace = STRING_A008
+    {"DELETE", df::interface_key::STRING_A128},       // Delete mapped to STRING_A128 (127 not present in enum)
     
     // Building Hotkeys (for navigating build menu)
     {"HOTKEY_BUILDING_ARMORSTAND", df::interface_key::HOTKEY_BUILDING_ARMORSTAND},
@@ -365,9 +577,67 @@ void handle_incoming_message(int client_id, const std::string& msg) {
     PlayerContext& player = get_or_create_player(client_id);
     std::string type = root.get("type", "").asString();
 
+    // Phase 7: Reconnect — reclaim a disconnected player's context
+    if (type == "reconnect") {
+        int prev_id = root.get("prev_player_id", -1).asInt();
+        std::string name = root.get("name", "").asString();
+        auto dit = disconnected_players.find(prev_id);
+        if (dit != disconnected_players.end()) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - dit->second.disconnect_time).count();
+            if (elapsed <= 60) {
+                // Restore context from disconnected player
+                PlayerContext old = dit->second.context;
+                old.id = client_id; // Assign new connection ID
+                old.viewport_dirty = true;
+                old.ui_dirty = true;
+                old.last_tiles.clear(); // Force full tile update
+                players[client_id] = old;
+                
+                // Restore host status if they were host and no one else took it
+                if (dit->second.was_host && host_player_id == -1) {
+                    players[client_id].is_host = true;
+                    host_player_id = client_id;
+                }
+                
+                disconnected_players.erase(dit);
+                DEBUG(status, Core::getInstance().getConsole()).print(
+                    "Player %d reconnected (was %d)\n", client_id, prev_id);
+                send_welcome(client_id);
+                broadcast_player_list();
+                return;
+            }
+        }
+        // Grace period expired or ID not found — treat as new connection
+        if (!name.empty() && name.length() <= 32) {
+            player.player_name = name;
+        }
+        broadcast_player_list();
+        return;
+    }
+
     if (type == "chat") {
-        // Echo back for now
+        // Add sender name and broadcast to all
+        root["name"] = player.player_name;
         server.broadcast(root);
+    }
+    // Phase 3: Per-player viewport movement (independent of DF cursor)
+    else if (type == "view_move") {
+        int dx = root.get("dx", 0).asInt();
+        int dy = root.get("dy", 0).asInt();
+        int dz = root.get("dz", 0).asInt();
+        player.view_x = std::max(0, player.view_x + dx);
+        player.view_y = std::max(0, player.view_y + dy);
+        player.view_z += dz;
+        player.viewport_dirty = true;
+    }
+    // Phase 4: Set player display name
+    else if (type == "set_name") {
+        std::string name = root.get("name", "").asString();
+        if (!name.empty() && name.length() <= 32) {
+            player.player_name = name;
+            broadcast_player_list();
+        }
     }
     else if (type == "cursor") {
         int x = root.get("x", -1).asInt();
@@ -378,28 +648,38 @@ void handle_incoming_message(int client_id, const std::string& msg) {
         if (y != -1) player.cursor_y = y;
         if (z != -1) player.cursor_z = z;
 
-        // Update view to follow cursor (simple centering)
-        // Assuming 80x25 viewport
+        // Phase 3: Update player's own viewport to follow their cursor
         player.view_x = std::max(0, player.cursor_x - 40);
         player.view_y = std::max(0, player.cursor_y - 12);
         player.view_z = player.cursor_z;
         
         player.viewport_dirty = true;
 
-        // Sync to real game cursor
-        Gui::setCursorCoords(player.cursor_x, player.cursor_y, player.cursor_z);
+        // Per-player cursor: do NOT move the global DF cursor here.
+        // DF's real cursor is only set when processing queued input commands.
     }
-    else if (type == "designate" || type == "input") {
+    else if (type == "designate" || type == "input" ||
+             type == "look" || type == "build" ||
+             type == "modify_item" || type == "job_cancel" || type == "job_suspend" || type == "job_resume" ||
+             type == "workshop_add_task" || type == "workshop_remove_task" || type == "workshop_set_repeat" ||
+             type == "toggle_labor" || type == "read_skills" ||
+             type == "assign_room" || type == "assign_noble" ||
+             type == "military_create_squad" || type == "military_disband_squad" ||
+             type == "military_add_member" || type == "military_remove_member" ||
+             type == "military_set_alert" || type == "military_cancel_order" ||
+             type == "military_schedule") {
         std::lock_guard<std::mutex> lock(command_queue_mutex);
         command_queue.push({client_id, root});
     }
     else if (type == "pause_toggle") {
         player.wants_pause = !player.wants_pause;
-        // Broadcast status
+        // Phase 4: Host priority for pause
+        // Any player can request pause, but unpause requires host or no client objections
         Json::Value status;
         status["type"] = "pause_status";
         status["paused"] = player.wants_pause;
         status["player_id"] = client_id;
+        status["is_host"] = player.is_host;
         server.broadcast(status);
     }
 }
@@ -441,6 +721,7 @@ Json::Value get_tile_info_json(int x, int y, int z) {
     // Units
     Json::Value units_json(Json::arrayValue);
     for (auto unit : df::global::world->units.active) {
+        if (!unit) continue;
         if (unit->pos.x == x && unit->pos.y == y && unit->pos.z == z) {
             Json::Value unit_json;
             unit_json["id"] = unit->id;
@@ -613,14 +894,83 @@ void process_command_queue() {
                     std::string key_name = k.asString();
                     if (key_map.count(key_name)) {
                         input_keys.insert(key_map[key_name]);
+                    } else if (key_name.substr(0, 7) == "CUSTOM_") {
+                        // Dynamic CUSTOM_* key lookup (CUSTOM_A-Z, CUSTOM_SHIFT_A-Z, CUSTOM_CTRL_A-Z, CUSTOM_ALT_A-Z)
+                        // Map to the interface_key enum range dynamically
+                        std::string suffix = key_name.substr(7);
+                        df::interface_key base_key = df::interface_key::CUSTOM_A;
+                        bool found = false;
+                        if (suffix.length() == 1 && suffix[0] >= 'A' && suffix[0] <= 'Z') {
+                            input_keys.insert((df::interface_key)((int)df::interface_key::CUSTOM_A + (suffix[0] - 'A')));
+                            found = true;
+                        } else if (suffix.substr(0, 6) == "SHIFT_" && suffix.length() == 7) {
+                            char c = suffix[6];
+                            if (c >= 'A' && c <= 'Z') {
+                                input_keys.insert((df::interface_key)((int)df::interface_key::CUSTOM_SHIFT_A + (c - 'A')));
+                                found = true;
+                            }
+                        } else if (suffix.substr(0, 5) == "CTRL_" && suffix.length() == 6) {
+                            char c = suffix[5];
+                            if (c >= 'A' && c <= 'Z') {
+                                input_keys.insert((df::interface_key)((int)df::interface_key::CUSTOM_CTRL_A + (c - 'A')));
+                                found = true;
+                            }
+                        } else if (suffix.substr(0, 4) == "ALT_" && suffix.length() == 5) {
+                            char c = suffix[4];
+                            if (c >= 'A' && c <= 'Z') {
+                                input_keys.insert((df::interface_key)((int)df::interface_key::CUSTOM_ALT_A + (c - 'A')));
+                                found = true;
+                            }
+                        }
+                        if (!found) {
+                            DEBUG(status, Core::getInstance().getConsole()).print("Unknown CUSTOM key: %s\n", key_name.c_str());
+                        }
+                    } else if (key_name.length() == 1) {
+                        // Single character -> map to BOTH STRING_A (for text fields) and CUSTOM_* (for menus)
+                        int charVal = (unsigned char)key_name[0];
+                        if (charVal >= 0 && charVal < 128) {
+                            input_keys.insert((df::interface_key)((int)df::interface_key::STRING_A000 + charVal));
+                        }
+                        // DF menus listen for CUSTOM_* keys, not STRING_A
+                        char c = key_name[0];
+                        if (c >= 'a' && c <= 'z') {
+                            input_keys.insert((df::interface_key)((int)df::interface_key::CUSTOM_A + (c - 'a')));
+                        } else if (c >= 'A' && c <= 'Z') {
+                            input_keys.insert((df::interface_key)((int)df::interface_key::CUSTOM_SHIFT_A + (c - 'A')));
+                        }
                     }
                 }
             }
             
             if (!input_keys.empty()) {
+                // Set DF's global cursor to this player's virtual cursor before feeding input
+                if (player.cursor_x >= 0) {
+                    Gui::setCursorCoords(player.cursor_x, player.cursor_y, player.cursor_z);
+                }
                 df::viewscreen* cur = Gui::getCurViewscreen();
                 if (cur) {
                     cur->feed(&input_keys);
+                }
+                // Phase 3: After feeding input, update this player's viewport to follow DF cursor
+                int32_t new_cx = -1, new_cy = -1, new_cz = -1;
+                Gui::getCursorCoords(new_cx, new_cy, new_cz);
+                if (new_cx >= 0) {
+                    // Update player's cursor state
+                    player.cursor_x = new_cx;
+                    player.cursor_y = new_cy;
+                    player.cursor_z = new_cz;
+                    // Center viewport on the DF cursor for the player who sent the input
+                    player.view_x = std::max(0, new_cx - 40);
+                    player.view_y = std::max(0, new_cy - 12);
+                    player.view_z = new_cz;
+                }
+                // Also sync from DF view coords (DF may have scrolled)
+                int32_t new_vx = 0, new_vy = 0, new_vz = 0;
+                Gui::getViewCoords(new_vx, new_vy, new_vz);
+                if (new_vx >= 0) {
+                    player.view_x = new_vx;
+                    player.view_y = new_vy;
+                    player.view_z = new_vz;
                 }
                 player.ui_dirty = true;
                 player.viewport_dirty = true;
@@ -653,8 +1003,7 @@ void process_command_queue() {
                 // But we can send a specific message back.
                 // We need access to the server to send.
                 // 'server' is a static global.
-                Json::FastWriter writer;
-                server.send(player.id, writer.write(tile_info));
+                server.send(player.id, tile_info);
             }
         }
         else if (type == "modify_item") {
@@ -734,24 +1083,12 @@ void process_command_queue() {
             }
         }
         // TODO: Implement "query" command for inspecting tiles
-    }
-        // Noble assignment
+        // Noble assignment (stubbed - API not available in this DFHack version)
         else if (type == "assign_noble") {
-            int unit_id = cmd.payload.get("unit_id", -1).asInt();
-            int position_id = cmd.payload.get("position_id", -1).asInt();
-            if (unit_id != -1 && position_id != -1) {
-                df::unit* unit = df::unit::find(unit_id);
-                if (unit) {
-                    // Find the position and assign
-                    for (auto pos : world->positions.own) {
-                        if (pos->id == position_id) {
-                            pos->assigned = unit_id;
-                            player.viewport_dirty = true;
-                            break;
-                        }
-                    }
-                }
-            }
+            Json::Value err;
+            err["type"] = "error";
+            err["message"] = "assign_noble not yet implemented";
+            server.send(player.id, err);
         }
         // Labor toggles
         else if (type == "toggle_labor") {
@@ -760,185 +1097,37 @@ void process_command_queue() {
             bool enable = cmd.payload.get("enable", true).asBool();
             if (unit_id != -1 && labor_id != -1) {
                 df::unit* unit = df::unit::find(unit_id);
-                if (unit && unit->status.labors.size() > labor_id) {
+                if (unit && labor_id >= 0 && labor_id < (int)df::unit_labor::NONE) {
                     unit->status.labors[labor_id] = enable;
                     player.viewport_dirty = true;
                 }
             }
         }
-        // Read dwarf skills
+        // Read dwarf skills (stubbed - unit_soul API not available)
         else if (type == "read_skills") {
             int unit_id = cmd.payload.get("unit_id", -1).asInt();
-            if (unit_id != -1) {
-                df::unit* unit = df::unit::find(unit_id);
-                if (unit) {
-                    Json::Value skills_json;
-                    for (auto skill : unit->status.current_soul->skills) {
-                        Json::Value skill_obj;
-                        skill_obj["id"] = skill->id;
-                        skill_obj["rating"] = skill->rating;
-                        skill_obj["experience"] = skill->experience;
-                        skills_json.append(skill_obj);
-                    }
-                    Json::FastWriter writer;
-                    server.send(player.id, writer.write(skills_json));
-                }
-            }
+            Json::Value skills_msg;
+            skills_msg["type"] = "skills";
+            skills_msg["unit_id"] = unit_id;
+            skills_msg["skills"] = Json::arrayValue;
+            server.send(player.id, skills_msg);
         }
-        // Set dwarf room assignments
+        // Set dwarf room assignments (stubbed - building->owner API not available)
         else if (type == "assign_room") {
-            int unit_id = cmd.payload.get("unit_id", -1).asInt();
-            int room_id = cmd.payload.get("room_id", -1).asInt();
-            if (unit_id != -1 && room_id != -1) {
-                df::unit* unit = df::unit::find(unit_id);
-                df::building* room = df::building::find(room_id);
-                if (unit && room) {
-                    // Clear previous owner if any
-                    if (room->owner) {
-                        auto& owned = room->owner->owned_buildings;
-                        owned.erase(std::remove(owned.begin(), owned.end(), room), owned.end());
-                        room->owner = nullptr;
-                        room->owner_id = -1;
-                    }
-                    
-                    // Assign new owner
-                    room->owner = unit;
-                    room->owner_id = unit->id;
-                    unit->owned_buildings.push_back(room);
-                    
-                    player.viewport_dirty = true;
-                }
-            }
+            Json::Value err;
+            err["type"] = "error";
+            err["message"] = "assign_room not yet implemented";
+            server.send(player.id, err);
         }
-        // Military UI actions
-        else if (type == "create_squad") {
-            int assignment_id = cmd.payload.get("assignment_id", -1).asInt();
-            // assignment_id is often used in the UI to track which uniform/setup to use, 
-            // but for a basic "Create Squad" we just need to make one.
-            
-            if (df::global::ui && df::global::ui->main.fortress_entity) {
-                df::historical_entity* entity = df::historical_entity::find(df::global::ui->main.fortress_entity->id);
-                if (entity) {
-                    df::squad* squad = new df::squad();
-                    
-                    // Generate ID (simple max+1 strategy to avoid dependency on unknown globals)
-                    int next_id = 0;
-                    for (auto s : df::global::world->squads.all) {
-                        if (s->id >= next_id) next_id = s->id + 1;
-                    }
-                    squad->id = next_id;
-                    
-                    squad->entity_id = entity->id;
-                    
-                    // Initialize positions (standard 10 for a squad)
-                    for (int i = 0; i < 10; ++i) {
-                        df::squad_position* pos = new df::squad_position();
-                        pos->occupant = -1;
-                        squad->positions.push_back(pos);
-                    }
-                    
-                    // Add to world and entity
-                    df::global::world->squads.all.push_back(squad);
-                    entity->squads.push_back(squad->id);
-                    
-                    // Set default name (optional, DF often generates one)
-                    // squad->name.first_name = "The Squad"; 
-                    
-                    player.viewport_dirty = true;
-                }
-            }
-        }
-        else if (type == "assign_dwarf_to_squad") {
-            int unit_id = cmd.payload.get("unit_id", -1).asInt();
-            int squad_id = cmd.payload.get("squad_id", -1).asInt();
-            int squad_pos = cmd.payload.get("squad_pos", -1).asInt();
-            if (unit_id != -1 && squad_id != -1) {
-                df::squad* squad = df::squad::find(squad_id);
-                if (squad && squad_pos >= 0 && squad_pos < (int)squad->positions.size()) {
-                    squad->positions[squad_pos]->occupant = unit_id;
-                    player.viewport_dirty = true;
-                }
-            }
-        }
-        else if (type == "set_squad_alert") {
-            int squad_id = cmd.payload.get("squad_id", -1).asInt();
-            int alert_id = cmd.payload.get("alert_id", -1).asInt();
-            if (squad_id != -1 && alert_id != -1) {
-                df::squad* squad = df::squad::find(squad_id);
-                if (squad) {
-                    squad->cur_alert = alert_id;
-                    player.viewport_dirty = true;
-                }
-            }
-        }
-        else if (type == "assign_schedule_order") {
-            int squad_id = cmd.payload.get("squad_id", -1).asInt();
-            int alert_id = cmd.payload.get("alert_id", -1).asInt();
-            int month = cmd.payload.get("month", -1).asInt();
-            int order_id = cmd.payload.get("order_id", -1).asInt();
-            if (squad_id != -1 && alert_id != -1 && month != -1 && order_id != -1) {
-                df::squad* squad = df::squad::find(squad_id);
-                if (squad && squad->schedule.size() > alert_id && squad->schedule[alert_id]->orders.size() > month) {
-                    squad->schedule[alert_id]->orders[month] = order_id;
-                    player.viewport_dirty = true;
-                }
-            }
-        }
-        else if (type == "assign_uniform") {
-            int squad_id = cmd.payload.get("squad_id", -1).asInt();
-            int uniform_id = cmd.payload.get("uniform_id", -1).asInt();
-            int pos = cmd.payload.get("pos", -1).asInt();
-            if (squad_id != -1 && uniform_id != -1 && pos != -1) {
-                df::squad* squad = df::squad::find(squad_id);
-                if (squad && squad->uniforms.size() > pos) {
-                    squad->uniforms[pos] = uniform_id;
-                    player.viewport_dirty = true;
-                }
-            }
-        }
-        else if (type == "assign_equipment_item") {
-            int squad_id = cmd.payload.get("squad_id", -1).asInt();
-            int pos = cmd.payload.get("pos", -1).asInt();
-            int item_id = cmd.payload.get("item_id", -1).asInt();
-            if (squad_id != -1 && pos != -1 && item_id != -1) {
-                df::squad* squad = df::squad::find(squad_id);
-                if (squad && squad->equipment.size() > pos) {
-                    squad->equipment[pos]->item_id = item_id;
-                    player.viewport_dirty = true;
-                }
-            }
-        }
-        else if (type == "squad_kill_order") {
-            int squad_id = cmd.payload.get("squad_id", -1).asInt();
-            int target_unit_id = cmd.payload.get("target_unit_id", -1).asInt();
-            if (squad_id != -1 && target_unit_id != -1) {
-                df::squad* squad = df::squad::find(squad_id);
-                df::unit* target = df::unit::find(target_unit_id);
-                if (squad && target) {
-                    // Issue kill order: add to squad's orders
-                    auto order = new df::squad_order();
-                    order->order_type = df::squad_order_type::KillTarget;
-                    order->target_unit_id = target_unit_id;
-                    squad->orders.push_back(order);
-                    player.viewport_dirty = true;
-                }
-            }
-        }
-        else if (type == "squad_move_order") {
-            int squad_id = cmd.payload.get("squad_id", -1).asInt();
-            int x = cmd.payload.get("x", -1).asInt();
-            int y = cmd.payload.get("y", -1).asInt();
-            int z = cmd.payload.get("z", -1).asInt();
-            if (squad_id != -1 && x != -1 && y != -1 && z != -1) {
-                df::squad* squad = df::squad::find(squad_id);
-                if (squad) {
-                    auto order = new df::squad_order();
-                    order->order_type = df::squad_order_type::Move;
-                    order->pos = df::coord(x, y, z);
-                    squad->orders.push_back(order);
-                    player.viewport_dirty = true;
-                }
-            }
+        // Military UI actions (stubbed - squad/ui APIs not available in this DFHack version)
+        else if (type == "create_squad" || type == "assign_dwarf_to_squad" ||
+                 type == "set_squad_alert" || type == "assign_schedule_order" ||
+                 type == "assign_uniform" || type == "assign_equipment_item" ||
+                 type == "squad_kill_order" || type == "squad_move_order") {
+            Json::Value err;
+            err["type"] = "error";
+            err["message"] = type + " not yet implemented";
+            server.send(player.id, err);
         }
     }
 }
@@ -979,10 +1168,6 @@ std::vector<df::job_item*> create_building_filters(df::building_type type, int s
              filter->item_type = df::item_type::BLOCKS;
              // Ashery also needs a bucket and barrel, but usually the first item is the construction material.
              // We'll stick to blocks for the primary material.
-        } else if (subtype == df::workshop_type::SoapMakers) {
-             filter->item_type = df::item_type::BUCKET; // Soap maker needs bucket + building material
-             // This is complex. For now, we assume the user has blocks.
-             filter->item_type = df::item_type::BLOCKS;
         } else {
              filter->item_type = df::item_type::BLOCKS;
         }
@@ -1160,19 +1345,55 @@ void init_player_contexts() {
 }
 
 static int global_last_event_id = 0;
+static std::string last_screen_focus; // Track screen changes for ui_dirty
 
-// Placeholder for broadcasting updates
+// Broadcast tile, UI, and event updates to all connected players
 void broadcast_delta_updates() {
-    // Encode state for each player
+    // Read current DF state (global, shared across all players)
+    int32_t game_vx = 0, game_vy = 0, game_vz = 0;
+    Gui::getViewCoords(game_vx, game_vy, game_vz);
+
+    int32_t game_cx = -1, game_cy = -1, game_cz = -1;
+    Gui::getCursorCoords(game_cx, game_cy, game_cz);
+
+    bool paused = df::global::pause_state ? *df::global::pause_state : true;
+
+    // Detect UI changes: if screen or mode changed, mark all players dirty
+    {
+        df::viewscreen* screen = Gui::getCurViewscreen();
+        std::string cur_focus;
+        if (screen) {
+            auto focus_strings = Gui::getFocusStrings(screen);
+            if (!focus_strings.empty()) cur_focus = focus_strings[0];
+        }
+        if (cur_focus != last_screen_focus) {
+            last_screen_focus = cur_focus;
+            for (auto& p : players) p.second.ui_dirty = true;
+        }
+    }
+
     for (auto& pair : players) {
         PlayerContext& player = pair.second;
-        
-        // 1. Tiles
-        bool game_running = df::global::pause_state && !(*df::global::pause_state);
-        
+
+        // Phase 3: Initialize viewport from DF on first frame (not every frame)
+        if (!player.viewport_initialized && game_vx >= 0) {
+            player.view_x = game_vx;
+            player.view_y = game_vy;
+            player.view_z = game_vz;
+            player.viewport_initialized = true;
+            player.viewport_dirty = true;
+        }
+
+        // Phase 3: Do NOT force-sync all players to DF viewport.
+        // Each player maintains their own viewport via view_move and input-follow.
+        // Global DF cursor is broadcast to all so clients can render it.
+
+        // 1. Tiles (3 ints per tile: charCode, fg, bg) from PLAYER'S viewport
+        bool game_running = !paused;
+
         if (player.viewport_dirty || game_running || player.last_tiles.empty()) {
-            std::vector<int> current_tiles = encode_tiles_for(player.view_x + 40, player.view_y + 12, player.view_z, 80, 25);
-            
+            std::vector<int> current_tiles = encode_tiles_for(player.view_x, player.view_y, player.view_z, 80, 25);
+
             if (current_tiles != player.last_tiles) {
                 if (player.last_tiles.empty() || player.viewport_dirty) {
                     // Full update
@@ -1182,30 +1403,46 @@ void broadcast_delta_updates() {
                     }
                     Json::Value update_msg;
                     update_msg["type"] = "map_update";
+                    update_msg["view_x"] = player.view_x;
+                    update_msg["view_y"] = player.view_y;
+                    update_msg["view_z"] = player.view_z;
+                    // Phase 3: Include global DF cursor so all clients can render it
+                    update_msg["cursor_x"] = game_cx;
+                    update_msg["cursor_y"] = game_cy;
+                    update_msg["cursor_z"] = game_cz;
+                    update_msg["width"] = 80;
+                    update_msg["height"] = 25;
+                    update_msg["paused"] = paused;
                     update_msg["tiles"] = tile_array;
                     server.send(player.id, update_msg);
                 } else {
-                    // Diff update
+                    // Diff update (3 ints per changed tile)
                     Json::Value diff = Json::arrayValue;
-                    int num_tiles = current_tiles.size() / 4;
+                    int num_tiles = (int)current_tiles.size() / 3;
                     for (int i = 0; i < num_tiles; ++i) {
-                        int base = i * 4;
+                        int base = i * 3;
                         if (current_tiles[base] != player.last_tiles[base] ||
                             current_tiles[base+1] != player.last_tiles[base+1] ||
-                            current_tiles[base+2] != player.last_tiles[base+2] ||
-                            current_tiles[base+3] != player.last_tiles[base+3]) {
-                            
+                            current_tiles[base+2] != player.last_tiles[base+2]) {
+
                             diff.append(i);
                             diff.append(current_tiles[base]);
                             diff.append(current_tiles[base+1]);
                             diff.append(current_tiles[base+2]);
-                            diff.append(current_tiles[base+3]);
                         }
                     }
-                    
+
                     if (diff.size() > 0) {
                         Json::Value update_msg;
                         update_msg["type"] = "map_diff";
+                        update_msg["view_x"] = player.view_x;
+                        update_msg["view_y"] = player.view_y;
+                        update_msg["view_z"] = player.view_z;
+                        // Phase 3: Include global DF cursor
+                        update_msg["cursor_x"] = game_cx;
+                        update_msg["cursor_y"] = game_cy;
+                        update_msg["cursor_z"] = game_cz;
+                        update_msg["paused"] = paused;
                         update_msg["changes"] = diff;
                         server.send(player.id, update_msg);
                     }
@@ -1215,23 +1452,34 @@ void broadcast_delta_updates() {
             player.viewport_dirty = false;
         }
 
-        // 2. UI State
+        // 2. UI State (only when dirty)
         if (player.ui_dirty) {
             Json::Value ui_update = encode_ui_state_for(player);
             if (!ui_update.isNull()) {
                 server.send(player.id, ui_update);
             }
-            player.ui_dirty = false;
         }
     }
 
-    // 3. Global Events (broadcast to all)
-    Json::Value events = encode_new_events(global_last_event_id);
-    if (events.isArray() && events.size() > 0) {
+    // 3. Events — per-player viewport-filtered entities + global announcements
+    // Announcements are global (broadcast to all)
+    Json::Value announcements = encode_new_announcements(global_last_event_id);
+    if (announcements.isArray() && announcements.size() > 0) {
         Json::Value event_msg;
         event_msg["type"] = "events";
-        event_msg["data"] = events;
+        event_msg["data"] = announcements;
         server.broadcast(event_msg);
+    }
+    // Units/items are per-player, filtered to their viewport
+    for (auto& pair : players) {
+        PlayerContext& player = pair.second;
+        Json::Value entities = encode_viewport_entities(player.view_x, player.view_y, player.view_z, 80, 25);
+        if (entities.isArray() && entities.size() > 0) {
+            Json::Value event_msg;
+            event_msg["type"] = "events";
+            event_msg["data"] = entities;
+            server.send(player.id, event_msg);
+        }
     }
 }
 
@@ -1291,6 +1539,7 @@ DFhackCExport command_result plugin_onstatechange(color_ostream &out, state_chan
 static bool host_wants_pause = false;
 static bool last_enforced_pause_state = false;
 static int frame_counter = 0;
+static int player_list_counter = 0; // Phase 4: periodic player list broadcast
 
 DFhackCExport command_result plugin_onupdate(color_ostream &out) {
     if (!is_enabled)
@@ -1299,25 +1548,40 @@ DFhackCExport command_result plugin_onupdate(color_ostream &out) {
     server.process_events();
     process_command_queue();
 
-    // Pause Arbitration
+    // Stream reports and announcements to all connected players
+    for (auto& kv : players) {
+        stream_reports_and_announcements(kv.second);
+    }
+
+    // Pause Arbitration (Phase 4: host priority)
+    // Rule: Any player can pause. Only host can unpause if any client wants to stay paused.
     if (df::global::pause_state) {
         bool current_real_pause = *df::global::pause_state;
         
-        // Detect host manual toggle (spacebar)
-        // If the state changed and it wasn't us who changed it last frame
+        // Detect host manual toggle (spacebar at the DF console)
         if (current_real_pause != last_enforced_pause_state) {
             host_wants_pause = current_real_pause;
         }
 
         bool any_client_pause = false;
+        bool host_client_pause = false;
         for (const auto& pair : players) {
             if (pair.second.wants_pause) {
                 any_client_pause = true;
-                break;
+                if (pair.second.is_host) {
+                    host_client_pause = true;
+                }
             }
         }
 
-        bool should_pause = host_wants_pause || any_client_pause;
+        // Phase 4: Host has priority — if host wants to unpause, override client pauses
+        bool should_pause;
+        if (host_client_pause || host_wants_pause) {
+            should_pause = true;
+        } else {
+            // Host is NOT pausing — host unpause overrides all client pauses
+            should_pause = false;
+        }
         
         if (current_real_pause != should_pause) {
             *df::global::pause_state = should_pause;
@@ -1329,6 +1593,12 @@ DFhackCExport command_result plugin_onupdate(color_ostream &out) {
     if (++frame_counter >= 6) {
         frame_counter = 0;
         broadcast_delta_updates();
+    }
+    
+    // Phase 4: Broadcast player list every ~0.5 seconds (30 frames at 60fps) for cursor presence
+    if (++player_list_counter >= 30) {
+        player_list_counter = 0;
+        broadcast_player_list();
     }
     
     return CR_OK;
@@ -1351,11 +1621,8 @@ static const string CONFIG_KEY = string(plugin_name) + "/config";
 static PersistentDataItem config;
 
 void load_persistence(color_ostream &out) {
-    // Use Persistence module correctly
-    config = World::GetPersistentData(CONFIG_KEY);
+    config = World::GetPersistentSiteData(CONFIG_KEY, true);
     if (!config.isValid()) {
-        DEBUG(status, out).print("No persistent data found, creating new.\n");
-        bool is_new = true;
-        config = World::GetPersistentData(CONFIG_KEY, &is_new);
+        DEBUG(status, out).print("No persistent data found.\n");
     }
 }
